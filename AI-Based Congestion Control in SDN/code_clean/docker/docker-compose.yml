@@ -1,0 +1,242 @@
+# =====================================================================
+# 🧠 AI-SDN Project — Full Observability Stack (v2.6)
+# Backend + Ryu + Frontend + Prometheus + Grafana + Renderer + Mininet
+# ---------------------------------------------------------------------
+# ✅ Stable on WSL2 + Python 3.10+
+# ✅ Eventlet-patched Ryu Controller
+# ✅ Auto-healing, Secure, Resource-limited, Policy-safe
+# =====================================================================
+
+version: "3.9"
+
+# ---------------------------------------------------------------------
+# ⚙️ Reusable Config Blocks
+# ---------------------------------------------------------------------
+x-logging-defaults: &default-logging
+  driver: "json-file"
+  options:
+    max-size: "10m"
+    max-file: "3"
+
+x-health-defaults: &default-health
+  interval: 10s
+  timeout: 5s
+  retries: 5
+  start_period: 20s
+
+# =====================================================================
+# 🧱 SERVICES
+# =====================================================================
+services:
+
+  # ------------------------------------------------------------
+  # 🧩 BACKEND — Flask AI Policy Engine + Prometheus Exporter
+  # ------------------------------------------------------------
+  backend:
+    build:
+      context: ./images/backend
+      cache_from: [docker-backend:latest]
+    container_name: docker-backend
+    env_file: ./images/backend/.env
+    ports:
+      - "5000:5000"
+    volumes:
+      # ✅ Read-only policies to prevent overwrite
+      - ../policies:/app/policies:ro
+      # ✅ Writable data & figure directories
+      - backend-data:/app/data
+      - ../overleaf/figures:/app/fig_out
+    networks: [sdn]
+    restart: always
+    mem_limit: 1g
+    cpus: 1.0
+    entrypoint: >
+      /bin/bash -lc "
+        if [ -f .env ]; then export $(grep -v '^#' .env | xargs); fi &&
+        mkdir -p /app/data /app/metrics /app/logs &&
+        echo '🔍 Checking policy mount permissions...' &&
+        if [ -w /app/policies ]; then
+          echo '✅ Writable policies mount detected.';
+          chmod -R 777 /app/policies;
+        else
+          echo '🔒 Read-only policies mount detected — skipping chmod.';
+        fi &&
+        chmod -R 777 /app/data /app/fig_out /app/logs || true &&
+        echo '🧠 Starting AI Backend on port 5000 using Gunicorn...' &&
+        exec gunicorn --bind 0.0.0.0:5000 --workers 3 --timeout 120 server:app"
+    healthcheck:
+      <<: *default-health
+      test: ["CMD-SHELL", "curl -fsS http://localhost:5000/health || exit 1"]
+    logging: *default-logging
+    labels:
+      com.ai_sdn.role: "backend"
+      com.ai_sdn.maintainer: "Aditya Maurya"
+
+  # ------------------------------------------------------------
+  # 🧠 RYU CONTROLLER — AI Policy Bridge + Eventlet Patched
+  # ------------------------------------------------------------
+  ryu:
+    build:
+      context: ./images/ryu
+      cache_from: [docker-ryu:latest]
+    container_name: docker-ryu
+    environment:
+      - BACKEND_URL=http://backend:5000
+      - POLICY_PATH=/policies/policy.yml
+      - EVENTLET_NO_GREENDNS=1
+      - PYTHONUNBUFFERED=1
+    volumes:
+      - ../policies:/policies:ro
+    networks: [sdn]
+    restart: always
+    mem_limit: 1g
+    cpus: 1.0
+    depends_on:
+      backend:
+        condition: service_healthy
+    ports:
+      - "6633:6633"   # OpenFlow 1.0
+      - "6653:6653"   # OpenFlow 1.3
+    healthcheck:
+      <<: *default-health
+      test: ["CMD-SHELL", "pgrep -f 'ryu.cmd.manager' || exit 1"]
+    logging: *default-logging
+    labels:
+      com.ai_sdn.role: "controller"
+      com.ai_sdn.layer: "control"
+
+  # ------------------------------------------------------------
+  # 💻 FRONTEND — React + Nginx Dashboard
+  # ------------------------------------------------------------
+  frontend:
+    build:
+      context: ./images/frontend
+      args:
+        REACT_APP_BACKEND: http://backend:5000
+    container_name: docker-frontend
+    environment:
+      - REACT_APP_BACKEND=http://backend:5000
+    ports:
+      - "3000:3000"
+    networks: [sdn]
+    restart: always
+    depends_on:
+      backend:
+        condition: service_healthy
+    healthcheck:
+      <<: *default-health
+      test: ["CMD-SHELL", "wget -qO- http://localhost:3000/index.html || exit 1"]
+    logging: *default-logging
+    labels:
+      com.ai_sdn.role: "frontend"
+      com.ai_sdn.layer: "visual"
+
+  # ------------------------------------------------------------
+  # 📊 PROMETHEUS — Metrics Collector
+  # ------------------------------------------------------------
+  prometheus:
+    image: prom/prometheus:latest
+    container_name: docker-prometheus
+    volumes:
+      - ./prometheus.yml:/etc/prometheus/prometheus.yml:ro
+    ports:
+      - "9090:9090"
+    networks: [sdn]
+    restart: always
+    depends_on:
+      backend:
+        condition: service_started
+    healthcheck:
+      <<: *default-health
+      test: ["CMD-SHELL", "wget -qO- http://localhost:9090/-/healthy || exit 1"]
+    logging: *default-logging
+    labels:
+      com.ai_sdn.role: "metrics"
+
+  # ------------------------------------------------------------
+  # 📈 GRAFANA — Visualization + Reporting
+  # ------------------------------------------------------------
+  grafana:
+    image: grafana/grafana:10.4.2
+    container_name: docker-grafana
+    environment:
+      - GF_INSTALL_PLUGINS=grafana-image-renderer
+      - GF_RENDERING_SERVER_URL=http://renderer:8081/render
+      - GF_RENDERING_CALLBACK_URL=http://grafana:3000/
+      - GF_SECURITY_ADMIN_USER=admin
+      - GF_SECURITY_ADMIN_PASSWORD=admin
+      - GF_USERS_DEFAULT_THEME=light
+      - GF_SECURITY_ALLOW_EMBEDDING=true
+    ports:
+      - "3001:3000"
+    networks: [sdn]
+    restart: always
+    depends_on:
+      prometheus:
+        condition: service_healthy
+    volumes:
+      - grafana-data:/var/lib/grafana
+    healthcheck:
+      <<: *default-health
+      test: ["CMD-SHELL", "wget -qO- http://localhost:3000/api/health || exit 1"]
+    logging: *default-logging
+    labels:
+      com.ai_sdn.role: "visualization"
+
+  # ------------------------------------------------------------
+  # 🖼️ GRAFANA RENDERER — Chart Export Service
+  # ------------------------------------------------------------
+  renderer:
+    image: grafana/grafana-image-renderer:3.10.0
+    container_name: docker-renderer
+    ports:
+      - "8081:8081"
+    networks: [sdn]
+    restart: always
+    healthcheck:
+      <<: *default-health
+      test: ["CMD-SHELL", "wget -qO- http://localhost:8081/ || exit 1"]
+    logging: *default-logging
+    labels:
+      com.ai_sdn.role: "renderer"
+
+  # ------------------------------------------------------------
+  # 🧪 MININET — Network Emulator (runs in host mode)
+  # ------------------------------------------------------------
+  mininet:
+    build:
+      context: ./images/mininet
+    container_name: docker-mininet
+    privileged: true
+    network_mode: host
+    tty: true
+    stdin_open: true
+    restart: always
+    depends_on:
+      ryu:
+        condition: service_healthy
+    volumes:
+      - ../scripts:/scripts
+      - ../topos:/topos:ro
+    command: ["/bin/bash", "-lc", "sleep infinity"]
+    logging: *default-logging
+    labels:
+      com.ai_sdn.role: "emulator"
+      com.ai_sdn.layer: "network"
+
+# =====================================================================
+# 📦 PERSISTENT VOLUMES
+# =====================================================================
+volumes:
+  backend-data:
+  grafana-data:
+
+# =====================================================================
+# 🌐 NETWORK CONFIGURATION
+# =====================================================================
+networks:
+  sdn:
+    driver: bridge
+    ipam:
+      config:
+        - subnet: 172.28.0.0/16

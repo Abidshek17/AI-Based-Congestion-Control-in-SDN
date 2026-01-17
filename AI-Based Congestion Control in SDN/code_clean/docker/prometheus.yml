@@ -1,0 +1,62 @@
+# ==============================================================================
+# 📊 Prometheus Configuration for AI-SDN Project
+# ==============================================================================
+# This configuration monitors:
+# - Backend (Flask API metrics)
+# - Ryu Controller (optional if metrics exposed)
+# - Prometheus itself
+# ==============================================================================
+
+global:
+  scrape_interval: 5s           # Default scrape interval for all jobs
+  evaluation_interval: 5s       # How often to evaluate rules
+  scrape_timeout: 4s            # Timeout for individual scrapes
+
+  # Optional: External labels (helpful in federation setups)
+  external_labels:
+    project: "AI_SDN_Controller"
+
+# ------------------------------------------------------------------------------
+# 💾 Alertmanager Configuration (optional - enable when ready)
+# ------------------------------------------------------------------------------
+# alerting:
+#   alertmanagers:
+#     - static_configs:
+#         - targets: ['alertmanager:9093']
+
+# ------------------------------------------------------------------------------
+# 📈 Scrape Jobs
+# ------------------------------------------------------------------------------
+scrape_configs:
+
+  # 🧠 AI Backend Metrics
+  - job_name: "backend"
+    metrics_path: /metrics_prom
+    static_configs:
+      - targets: ['backend:5000']
+    relabel_configs:
+      - source_labels: [__address__]
+        target_label: instance
+        replacement: "ai_backend"
+    honor_labels: true
+
+  # ⚙️ Ryu Controller (Optional — expose via Prometheus client if implemented)
+  - job_name: "ryu_controller"
+    metrics_path: /metrics
+    static_configs:
+      - targets: ['ryu:8080']   # Replace 8080 with actual Ryu metrics port if exposed
+    relabel_configs:
+      - source_labels: [__address__]
+        target_label: instance
+        replacement: "ryu_controller"
+    honor_labels: true
+
+  # 🧮 Prometheus self-monitoring
+  - job_name: "prometheus"
+    static_configs:
+      - targets: ['localhost:9090']
+
+  # 🌐 Node Exporter (optional system metrics)
+  # - job_name: "node_exporter"
+  #   static_configs:
+  #     - targets: ['node-exporter:9100']

@@ -1,0 +1,70 @@
+# =====================================================================
+# 🧩 AI-SDN Policy Configuration File
+# Purpose: Defines default network behavior, QoS, rerouting, and failover logic
+# =====================================================================
+
+defaults:
+  action: reroute                # default controller action when congestion detected
+  reroute_port: 2                # default port for rerouting traffic
+  priority: 100                  # default flow rule priority
+  congestion_threshold: 0.75     # threshold (75%) to trigger reroute logic
+  recovery_threshold: 0.50       # when load drops below 50%, restore normal routing
+  learning_enabled: true         # AI model can adjust routes dynamically
+  monitoring_interval: 5         # seconds between each traffic check
+
+# ---------------------------------------------------------------------
+# 🎯 Traffic Class–Based Policies
+# ---------------------------------------------------------------------
+traffic_classes:
+  - name: critical
+    match:
+      ip_proto: 6                # TCP
+      dscp: 46                   # Expedited forwarding
+    action: reroute
+    reroute_port: 3
+    priority: 300
+    qos: high
+    description: High-priority traffic (e.g., VoIP, control messages)
+
+  - name: bulk
+    match:
+      ip_proto: 17               # UDP
+      dscp: 0
+    action: delay
+    queue_limit: 50
+    priority: 50
+    description: Non-critical data (file transfers, backups)
+
+# ---------------------------------------------------------------------
+# 🔄 Failover / Link Protection
+# ---------------------------------------------------------------------
+failover:
+  enabled: true
+  primary_port: 1
+  backup_port: 4
+  detection_interval: 2          # seconds
+  recovery_delay: 10             # seconds before reverting to primary
+
+# ---------------------------------------------------------------------
+# 🧮 AI / Learning Parameters
+# ---------------------------------------------------------------------
+ai_policy:
+  model_path: /models/congestion_predictor.pkl
+  training_enabled: false
+  features:
+    - link_utilization
+    - packet_loss
+    - latency
+    - queue_length
+  thresholds:
+    retrain_on_error_rate: 0.1
+    decision_confidence_min: 0.75
+
+# ---------------------------------------------------------------------
+# 📜 Logging & Debugging
+# ---------------------------------------------------------------------
+logging:
+  level: INFO
+  store_path: /logs/policy.log
+  log_flows: true
+  log_events: true
